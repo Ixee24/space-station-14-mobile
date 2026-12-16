@@ -14,7 +14,6 @@ from pathlib import Path
 
 
 UPSTREAM_RT_REPO = "https://github.com/space-wizards/RobustToolbox.git"
-UPSTREAM_RT_TAGS_API = "https://api.github.com/repos/space-wizards/RobustToolbox/git/matching-refs/tags/v"
 UPSTREAM_ENGINES_JSON = "https://github.com/SolomonNumb1/RobustToolbox/releases/download/android-engines/engines.json"
 DEFAULT_MIN_VERSION = (298, 0, 0)
 SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
@@ -26,7 +25,11 @@ def run(cmd: list[str], cwd: Path | None = None, check: bool = True) -> subproce
 
 
 def fetch_json(url: str) -> dict | list | None:
-    req = urllib.request.Request(url, headers={"User-Agent": "SS14-Android-Engine-Builder"})
+    headers = {"User-Agent": "SS14-Android-Engine-Builder"}
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token and "api.github.com" in url:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
             return json.loads(resp.read().decode("utf-8"))
@@ -64,14 +67,19 @@ def get_existing_versions(fork_engines_url: str | None) -> tuple[set[str], dict[
 
 
 def discover_missing_versions(existing: set[str], min_version: tuple[int, int, int]) -> list[str]:
-    refs = fetch_json(UPSTREAM_RT_TAGS_API)
-    if not isinstance(refs, list):
-        return []
+    proc = subprocess.run(
+        ["git", "ls-remote", "--tags", "--refs", UPSTREAM_RT_REPO, "refs/tags/v*"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
 
     candidates: list[tuple[tuple[int, int, int], str]] = []
-    for ref in refs:
-        ref_name = ref.get("ref", "")
-        tag = ref_name.removeprefix("refs/tags/")
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t", 1)
+        if len(parts) != 2:
+            continue
+        tag = parts[1].removeprefix("refs/tags/")
         parsed = parse_semver(tag)
         if parsed is None or parsed < min_version:
             continue

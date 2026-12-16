@@ -8,7 +8,14 @@ namespace Content.Android.Launcher.Models;
 public sealed record ServerListEntry(
     [property: JsonPropertyName("address")] string Address,
     [property: JsonPropertyName("statusData")] ServerStatus? StatusData
-);
+)
+{
+    [JsonPropertyName("inferredTags")]
+    public string[]? InferredTags { get; init; }
+
+    [JsonPropertyName("hubAddress")]
+    public string? HubAddress { get; init; }
+}
 
 public sealed record ServerStatus(
     [property: JsonPropertyName("name")] string? Name,
@@ -60,6 +67,7 @@ public sealed class ServerInfo
     [JsonPropertyName("auth")] public ServerAuth? Auth { get; set; }
     [JsonPropertyName("build")] public ServerBuildInfo? Build { get; set; }
     [JsonPropertyName("desc")] public string? Description { get; set; }
+    [JsonPropertyName("mobile_layout")] public JsonElement? MobileLayoutRaw { get; set; }
 
     [JsonPropertyName("links")] public JsonElement? LinksRaw { get; set; }
 

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -11,12 +13,29 @@ using Content.Android.Launcher.Utility;
 
 namespace Content.Android.Launcher.Api;
 
+public sealed record HubFetchResult(
+    List<ServerListEntry> Servers,
+    bool AnyHubSucceeded,
+    string? ErrorMessage);
+
 public sealed class HubClient
 {
-    private static readonly HttpClient Http = new()
+    private static readonly HttpClient Http = CreateHttpClient();
+
+    private static HttpClient CreateHttpClient()
     {
-        Timeout = TimeSpan.FromSeconds(15)
-    };
+        var handler = new global::Xamarin.Android.Net.AndroidMessageHandler
+        {
+            AllowAutoRedirect = true,
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+        };
+        var client = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromSeconds(25)
+        };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("SS14.Android/1.5.1");
+        return client;
+    }
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -26,40 +45,77 @@ public sealed class HubClient
 
     public async Task<List<ServerListEntry>> FetchAllServersAsync(IEnumerable<string> hubUrls, CancellationToken ct = default)
     {
-        var result = new Dictionary<string, ServerListEntry>(StringComparer.OrdinalIgnoreCase);
+        var res = await FetchAllServersWithStatusAsync(hubUrls, ct).ConfigureAwait(false);
+        return res.Servers;
+    }
 
-        foreach (var rawHub in hubUrls)
+    public async Task<HubFetchResult> FetchAllServersWithStatusAsync(IEnumerable<string> hubUrls, CancellationToken ct = default)
+    {
+        var hubs = hubUrls.Select(url => HubUrls.TryNormalize(url, out var hub) ? hub : null)
+            .OfType<string>()
+            .Distinct(StringComparer.Ordinal);
+        var responses = await Task.WhenAll(hubs.Select(hub => FetchHubAsync(hub, ct))).ConfigureAwait(false);
+        var servers = new Dictionary<string, ServerListEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var response in responses)
         {
-            if (string.IsNullOrWhiteSpace(rawHub)) continue;
-
-            var hubUrl = rawHub.Trim();
-            if (!hubUrl.EndsWith('/')) hubUrl += "/";
-
-            var endpoint = hubUrl + "api/servers";
-            try
+            foreach (var entry in response.Servers)
             {
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                cts.CancelAfter(TimeSpan.FromSeconds(8));
-
-                var entries = await Http.GetFromJsonAsync<ServerListEntry[]>(endpoint, JsonOptions, cts.Token);
-                if (entries == null) continue;
-
-                foreach (var entry in entries)
-                {
-                    if (string.IsNullOrWhiteSpace(entry.Address)) continue;
-                    if (!result.ContainsKey(entry.Address))
-                    {
-                        result[entry.Address] = entry;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                global::Android.Util.Log.Warn("SS14Launcher", $"Failed to fetch servers from {hubUrl}: {ex.Message}");
+                if (!string.IsNullOrWhiteSpace(entry.Address))
+                    servers.TryAdd(entry.Address, entry);
             }
         }
 
-        return new List<ServerListEntry>(result.Values);
+        return new HubFetchResult(new List<ServerListEntry>(servers.Values),
+            responses.Any(response => response.AnyHubSucceeded), responses.LastOrDefault(response => response.ErrorMessage != null)?.ErrorMessage);
+    }
+
+    private static async Task<HubFetchResult> FetchHubAsync(string hub, CancellationToken ct)
+    {
+        string? error = null;
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            if (attempt > 1)
+                await Task.Delay(900, ct).ConfigureAwait(false);
+
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(18));
+                var entries = await Http.GetFromJsonAsync<ServerListEntry[]>(hub + "api/servers", JsonOptions, timeout.Token)
+                    .ConfigureAwait(false);
+                var servers = entries?.Select(entry => entry with { HubAddress = hub }).ToList() ?? [];
+                return new HubFetchResult(servers, true, null);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                global::Android.Util.Log.Warn("SS14Launcher", $"Failed to fetch servers from {hub} (attempt {attempt}/2): {ex.Message}");
+            }
+        }
+
+        return new HubFetchResult([], false, error);
+    }
+
+    public async Task<ServerStatus?> FetchServerStatusAsync(string address, CancellationToken ct)
+    {
+        if (!UriHelper.TryParseSs14Uri(address, out var uri))
+            return null;
+
+        using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        requestTimeout.CancelAfter(TimeSpan.FromSeconds(8));
+        try
+        {
+            return await Http.GetFromJsonAsync<ServerStatus>(UriHelper.GetServerStatusAddress(uri), JsonOptions, requestTimeout.Token)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or OperationCanceledException or IOException)
+        {
+            return null;
+        }
     }
 
     public async Task<ServerInfo?> FetchServerInfoAsync(string address, string? fallbackHubUrl = null, CancellationToken ct = default)
@@ -71,47 +127,77 @@ public sealed class HubClient
         }
 
         var infoAddr = UriHelper.GetServerInfoAddress(parsedAddress);
-        try
+        for (var attempt = 1; attempt <= 2; attempt++)
         {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            // [SolomonNumb1] extended 25s timeout for direct server pings to accommodate high latency mobile networks
-            cts.CancelAfter(TimeSpan.FromSeconds(25));
-
-            global::Android.Util.Log.Info("SS14Launcher", $"Querying direct server info: {infoAddr}");
-            var info = await Http.GetFromJsonAsync<ServerInfo>(infoAddr, JsonOptions, cts.Token);
-            if (info != null)
+            if (attempt > 1)
             {
-                PostProcessServerInfo(info, parsedAddress);
-                global::Android.Util.Log.Info("SS14Launcher", $"Direct server info succeeded: connect={info.ConnectAddress}, acz={info.Build?.Acz}, manifest={info.Build?.ManifestUrl}");
-                return info;
+                try { await Task.Delay(500, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+            }
+
+            try
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(TimeSpan.FromSeconds(10));
+
+                global::Android.Util.Log.Info("SS14Launcher", $"Querying direct server info (attempt {attempt}): {infoAddr}");
+                var info = await Http.GetFromJsonAsync<ServerInfo>(infoAddr, JsonOptions, cts.Token).ConfigureAwait(false);
+                if (info != null)
+                {
+                    PostProcessServerInfo(info, parsedAddress);
+                    global::Android.Util.Log.Info("SS14Launcher", $"Direct server info succeeded: connect={info.ConnectAddress}, acz={info.Build?.Acz}, manifest={info.Build?.ManifestUrl}");
+                    return info;
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                global::Android.Util.Log.Warn("SS14Launcher", $"Direct /info query to {infoAddr} failed (attempt {attempt}): {ex.Message}");
             }
         }
-        catch (Exception ex)
-        {
-            global::Android.Util.Log.Warn("SS14Launcher", $"Direct /info query to {infoAddr} failed: {ex.Message}");
-        }
 
-        var hub = fallbackHubUrl ?? "https://hub.spacestation14.com/";
+        var hub = fallbackHubUrl ?? HubUrls.Default;
         if (!hub.EndsWith('/')) hub += "/";
 
-        try
-        {
-            var hubInfoUrl = $"{hub}api/servers/info?url={Uri.EscapeDataString(parsedAddress.ToString())}";
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(8));
+        var normalized = address.Trim();
+        if (!normalized.Contains("://", StringComparison.Ordinal))
+            normalized = "ss14://" + normalized;
 
-            global::Android.Util.Log.Info("SS14Launcher", $"Querying hub server info: {hubInfoUrl}");
-            var info = await Http.GetFromJsonAsync<ServerInfo>(hubInfoUrl, JsonOptions, cts.Token);
-            if (info != null)
-            {
-                PostProcessServerInfo(info, parsedAddress);
-                global::Android.Util.Log.Info("SS14Launcher", $"Hub server info succeeded: connect={info.ConnectAddress}, acz={info.Build?.Acz}");
-                return info;
-            }
-        }
-        catch (Exception ex)
+        var candidates = new List<string>(3);
+        void AddCandidate(string value)
         {
-            global::Android.Util.Log.Warn("SS14Launcher", $"Hub server info query failed: {ex.Message}");
+            if (!string.IsNullOrEmpty(value) && !candidates.Contains(value, StringComparer.Ordinal))
+                candidates.Add(value);
+        }
+
+        AddCandidate(normalized);
+        AddCandidate(normalized.TrimEnd('/'));
+        AddCandidate(parsedAddress.ToString());
+
+        foreach (var candidateUrl in candidates)
+        {
+            try
+            {
+                var hubInfoUrl = $"{hub}api/servers/info?url={Uri.EscapeDataString(candidateUrl)}";
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(TimeSpan.FromSeconds(8));
+
+                global::Android.Util.Log.Info("SS14Launcher", $"Querying hub server info: {hubInfoUrl}");
+                var info = await Http.GetFromJsonAsync<ServerInfo>(hubInfoUrl, JsonOptions, cts.Token);
+                if (info != null)
+                {
+                    PostProcessServerInfo(info, parsedAddress);
+                    global::Android.Util.Log.Info("SS14Launcher", $"Hub server info succeeded: connect={info.ConnectAddress}, acz={info.Build?.Acz}");
+                    return info;
+                }
+            }
+            catch (Exception ex)
+            {
+                global::Android.Util.Log.Warn("SS14Launcher", $"Hub server info query failed for '{candidateUrl}': {ex.Message}");
+            }
         }
 
         return null;

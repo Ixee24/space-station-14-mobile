@@ -63,7 +63,8 @@ jobs:
             gh release create android-engines \
               --repo "${{ github.repository }}" \
               --title "Android Engines" \
-              --notes "Automated Android-patched RobustToolbox engine builds."
+              --notes "Automated Android-patched RobustToolbox engine builds." \
+              --latest=false
           fi
 
           gh release upload android-engines \

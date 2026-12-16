@@ -74,7 +74,7 @@ def discover_missing_versions(existing: set[str], min_version: tuple[int, int, i
         check=True,
     )
 
-    candidates: list[tuple[tuple[int, int, int], str]] = []
+    latest_by_major: dict[int, tuple[tuple[int, int, int], str]] = {}
     for line in proc.stdout.splitlines():
         parts = line.split("\t", 1)
         if len(parts) != 2:
@@ -84,33 +84,62 @@ def discover_missing_versions(existing: set[str], min_version: tuple[int, int, i
         if parsed is None or parsed < min_version:
             continue
         ver = tag.lstrip("v")
-        if ver not in existing:
-            candidates.append((parsed, ver))
+        major = parsed[0]
+        prev = latest_by_major.get(major)
+        if prev is None or parsed > prev[0]:
+            latest_by_major[major] = (parsed, ver)
 
+    candidates = [
+        (parsed, ver)
+        for parsed, ver in latest_by_major.values()
+        if ver not in existing
+    ]
     candidates.sort(key=lambda item: item[0])
     return [ver for _, ver in candidates]
+
+
+def select_mobile_patch(repo_root: Path, major: int) -> Path:
+    patches_dir = repo_root / "patches"
+    exact = patches_dir / f"mobile-{major}.patch"
+    if exact.is_file():
+        return exact
+
+    versioned: list[tuple[int, Path]] = []
+    for path in patches_dir.glob("mobile-*.patch"):
+        suffix = path.stem.removeprefix("mobile-")
+        if suffix.isdigit() and int(suffix) <= major:
+            versioned.append((int(suffix), path))
+
+    if versioned:
+        versioned.sort(key=lambda item: item[0], reverse=True)
+        return versioned[0][1]
+
+    return patches_dir / "mobile.patch"
 
 
 def build_engine(version: str, repo_root: Path, out_dir: Path) -> Path:
     tag = version if version.startswith("v") else f"v{version}"
     clean_version = version.lstrip("v")
+    parsed = parse_semver(clean_version)
+    major = parsed[0] if parsed is not None else 298
 
-    mobile_patch = repo_root / "patches" / "mobile.patch"
+    mobile_patch = select_mobile_patch(repo_root, major)
     lidgren_patch = repo_root / "patches" / "mobile-lidgren.patch"
     if not mobile_patch.is_file() or not lidgren_patch.is_file():
-        raise FileNotFoundError("Missing patches/mobile.patch or patches/mobile-lidgren.patch")
+        raise FileNotFoundError(f"Missing {mobile_patch} or patches/mobile-lidgren.patch")
 
+    print(f"Building {clean_version} using patch {mobile_patch.name}", flush=True)
     with tempfile.TemporaryDirectory(prefix=f"rt-{clean_version}-") as tmp:
         rt_dir = Path(tmp) / "RobustToolbox"
         run([
-            "git", "clone", "--depth", "1", "--branch", tag,
+            "git", "clone", "--filter=blob:none", "--branch", tag,
             "--recurse-submodules", "--shallow-submodules",
             UPSTREAM_RT_REPO, str(rt_dir),
         ])
 
         run([
             "git", "-C", str(rt_dir), "apply",
-            "--ignore-whitespace", "--whitespace=nowarn", str(mobile_patch),
+            "--3way", "--ignore-whitespace", "--whitespace=nowarn", str(mobile_patch),
         ])
         lidgren_dir = rt_dir / "Lidgren.Network" / "Lidgren.Network"
         run([

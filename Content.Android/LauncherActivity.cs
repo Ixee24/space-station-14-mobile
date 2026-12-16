@@ -1260,7 +1260,11 @@ public sealed partial class LauncherActivity : Activity
             };
             logoutBtn.Click += async (_, _) =>
             {
-                await _authClient.LogoutAsync(current.Token);
+                try
+                {
+                    await _authClient.LogoutAsync(current.Token);
+                }
+                catch {}
                 _storage.RemoveAccount(current.UserId);
                 try { File.Delete(Path.Combine(FilesDir?.AbsolutePath ?? "", "auth.json")); } catch {}
                 UpdateAccountButton();
@@ -1372,6 +1376,13 @@ public sealed partial class LauncherActivity : Activity
                         authStatusText.Visibility = ViewStates.Visible;
                         Toast.MakeText(this, FormatText(Resource.String.launcher_error_details, res.ErrorMessage), ToastLength.Long)?.Show();
                     }
+                }
+                catch (Exception ex)
+                {
+                    var msg = string.IsNullOrWhiteSpace(ex.Message) ? GetString(Resource.String.launcher_account_error) : ex.Message;
+                    authStatusText.Text = msg;
+                    authStatusText.Visibility = ViewStates.Visible;
+                    Toast.MakeText(this, FormatText(Resource.String.launcher_error_details, msg), ToastLength.Long)?.Show();
                 }
                 finally
                 {
@@ -3200,7 +3211,7 @@ public sealed partial class LauncherActivity : Activity
         catch {}
     }
 
-    public const string CurrentAppVersion = "v1.5.2";
+    public const string CurrentAppVersion = "v1.5.3";
 
     public string GetCurrentAppVersion()
     {

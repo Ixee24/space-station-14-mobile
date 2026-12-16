@@ -105,7 +105,7 @@ public sealed class AuthClient
                     return AuthResult.Fail("Invalid login or password.");
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
             }
         }

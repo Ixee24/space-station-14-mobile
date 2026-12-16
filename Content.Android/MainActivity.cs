@@ -154,6 +154,16 @@ namespace Content.Android
             return base.DispatchTouchEvent(ev);
         }
 
+        private static bool IsGamepadOrJoystick(InputEvent? e)
+        {
+            if (e == null)
+                return false;
+
+            var src = e.Source;
+            return (src & InputSourceType.Gamepad) == InputSourceType.Gamepad ||
+                   (src & InputSourceType.Joystick) == InputSourceType.Joystick;
+        }
+
         public override bool DispatchKeyEvent(KeyEvent? e)
         {
             if (!IsEngineReady)
@@ -161,6 +171,11 @@ namespace Content.Android
 
             if (e != null)
             {
+                if (IsGamepadOrJoystick(e))
+                {
+                    return base.DispatchKeyEvent(e);
+                }
+
                 if (e.KeyCode is Keycode.VolumeUp or Keycode.VolumeDown or Keycode.VolumeMute)
                 {
                     return base.DispatchKeyEvent(e);
@@ -371,6 +386,9 @@ namespace Content.Android
 
         public override bool OnKeyDown(Keycode keyCode, KeyEvent? e)
         {
+            if (IsGamepadOrJoystick(e))
+                return base.OnKeyDown(keyCode, e);
+
             if (keyCode == Keycode.Back)
             {
                 OnBackPressed();
@@ -381,6 +399,9 @@ namespace Content.Android
 
         public override bool OnKeyUp(Keycode keyCode, KeyEvent? e)
         {
+            if (IsGamepadOrJoystick(e))
+                return base.OnKeyUp(keyCode, e);
+
             if (keyCode == Keycode.Back)
             {
                 return true;

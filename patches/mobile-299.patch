@@ -2032,7 +2032,7 @@ index 75211d3ba..a0f5bee5a 100644
  void main()
  {
 diff --git a/Robust.Client/Graphics/Clyde/Windowing/Sdl3.Event.cs b/Robust.Client/Graphics/Clyde/Windowing/Sdl3.Event.cs
-index da4d28f69..2024d32fa 100644
+index da4d28f69..96935421f 100644
 --- a/Robust.Client/Graphics/Clyde/Windowing/Sdl3.Event.cs
 +++ b/Robust.Client/Graphics/Clyde/Windowing/Sdl3.Event.cs
 @@ -1,9 +1,11 @@
@@ -2113,7 +2113,7 @@ index da4d28f69..2024d32fa 100644
                  case EventWheel ev:
                      ProcessEventWheel(ev);
                      break;
-@@ -78,6 +122,15 @@ internal partial class Clyde
+@@ -78,6 +122,27 @@ internal partial class Clyde
                  case EventKeyMapChanged:
                      ProcessKeyMapChanged();
                      break;
@@ -2126,10 +2126,22 @@ index da4d28f69..2024d32fa 100644
 +                case EventGamepadAxis ev:
 +                    ProcessEventGamepadAxis(ev);
 +                    break;
++                case EventJoystickDevice ev:
++                    ProcessEventJoystickDevice(ev);
++                    break;
++                case EventJoystickButton ev:
++                    ProcessEventJoystickButton(ev);
++                    break;
++                case EventJoystickAxis ev:
++                    ProcessEventJoystickAxis(ev);
++                    break;
++                case EventJoystickHat ev:
++                    ProcessEventJoystickHat(ev);
++                    break;
                  case EventQuit:
                      ProcessEventQuit();
                      break;
-@@ -95,7 +148,8 @@ internal partial class Clyde
+@@ -95,7 +160,8 @@ internal partial class Clyde
          private void ProcessEventQuit()
          {
              // Interpret quit as closing of the main window.
@@ -2139,7 +2151,7 @@ index da4d28f69..2024d32fa 100644
              _clyde.SendCloseWindow(window, new WindowRequestClosedEventArgs(window.Handle));
          }
  
-@@ -162,23 +216,56 @@ internal partial class Clyde
+@@ -162,23 +228,56 @@ internal partial class Clyde
                  return;
  
              var button = ConvertSdl3Button(ev.Button);
@@ -2203,7 +2215,7 @@ index da4d28f69..2024d32fa 100644
          }
  
          private void ProcessEventText(EventText ev)
-@@ -230,7 +317,7 @@ internal partial class Clyde
+@@ -230,7 +329,7 @@ internal partial class Clyde
              EmitKeyEvent(ConvertSdl3Scancode(ev.Scancode), ev.Type, ev.Repeat, ev.Mods, ev.Scancode, ev.Raw);
          }
  
@@ -2212,7 +2224,7 @@ index da4d28f69..2024d32fa 100644
          {
              var shift = (mods & SDL_Keymod.SDL_KMOD_SHIFT) != 0;
              var alt = (mods & SDL_Keymod.SDL_KMOD_ALT) != 0;
-@@ -250,11 +337,11 @@ internal partial class Clyde
+@@ -250,11 +349,11 @@ internal partial class Clyde
              {
                  case ET.SDL_EVENT_KEY_UP:
                  case ET.SDL_EVENT_MOUSE_BUTTON_UP:
@@ -2226,33 +2238,60 @@ index da4d28f69..2024d32fa 100644
                      break;
              }
          }
-@@ -275,6 +362,98 @@ internal partial class Clyde
+@@ -275,6 +374,281 @@ internal partial class Clyde
              _clyde.SendInputModeChanged();
          }
  
 +        private readonly Dictionary<uint, nint> _openGamepads = new();
++        private readonly Dictionary<uint, nint> _openJoysticks = new();
++        private readonly Dictionary<uint, byte> _joystickHatStates = new();
 +
 +        private unsafe void InitConnectedGamepads()
 +        {
 +            if ((SDL.SDL_WasInit(SDL.SDL_InitFlags.SDL_INIT_GAMEPAD) & SDL.SDL_InitFlags.SDL_INIT_GAMEPAD) == 0)
-+                return;
-+
-+            var idsPtr = SDL.SDL_GetGamepads(out var count);
-+            if (idsPtr == 0)
-+                return;
-+
-+            try
 +            {
-+                var ids = (uint*)idsPtr;
-+                for (var i = 0; i < count; i++)
++                _sawmill.Warning("SDL3 gamepad scan skipped: SDL_INIT_GAMEPAD not initialized");
++                return;
++            }
++
++            var gpCount = 0;
++            var idsPtr = SDL.SDL_GetGamepads(out gpCount);
++            if (idsPtr != 0)
++            {
++                try
 +                {
-+                    OpenGamepad(ids[i]);
++                    var ids = (uint*)idsPtr;
++                    for (var i = 0; i < gpCount; i++)
++                    {
++                        OpenGamepad(ids[i]);
++                    }
++                }
++                finally
++                {
++                    SDL.SDL_free(idsPtr);
 +                }
 +            }
-+            finally
++
++            var joyCount = 0;
++            var joyPtr = SDL.SDL_GetJoysticks(out joyCount);
++            if (joyPtr != 0)
 +            {
-+                SDL.SDL_free(idsPtr);
++                try
++                {
++                    var joyIds = (uint*)joyPtr;
++                    for (var i = 0; i < joyCount; i++)
++                    {
++                        if (!SDL.SDL_IsGamepad(joyIds[i]))
++                            OpenJoystick(joyIds[i]);
++                    }
++                }
++                finally
++                {
++                    SDL.SDL_free(joyPtr);
++                }
 +            }
++
++            _sawmill.Info("SDL3 gamepad scan: {gamepads} gamepad(s), {joysticks} joystick(s)", gpCount, joyCount);
 +        }
 +
 +        private void OpenGamepad(uint deviceId)
@@ -2322,11 +2361,167 @@ index da4d28f69..2024d32fa 100644
 +            _clyde.SendGamepadAxis(new GamepadAxisEventArgs(ev.DeviceId, ev.Axis, normalized));
 +        }
 +
++        private void OpenJoystick(uint deviceId)
++        {
++            if (_openGamepads.ContainsKey(deviceId) || _openJoysticks.ContainsKey(deviceId))
++                return;
++
++            if (SDL.SDL_IsGamepad(deviceId))
++            {
++                OpenGamepad(deviceId);
++                return;
++            }
++
++            var joy = SDL.SDL_OpenJoystick(deviceId);
++            if (joy == 0)
++                return;
++
++            _openJoysticks[deviceId] = joy;
++            _joystickHatStates[deviceId] = 0;
++            var name = SDL.SDL_GetJoystickName(joy);
++            _sawmill.Info("Joystick fallback connected: {id} ({name})", deviceId, name ?? "Unknown");
++            _clyde.SendGamepadConnection(new GamepadConnectionEventArgs(deviceId, true, name));
++        }
++
++        private void CloseJoystick(uint deviceId)
++        {
++            if (!_openJoysticks.Remove(deviceId, out var joy))
++                return;
++
++            _joystickHatStates.Remove(deviceId);
++            if (joy != 0)
++                SDL.SDL_CloseJoystick(joy);
++
++            _sawmill.Info("Joystick fallback disconnected: {id}", deviceId);
++            if (!_openGamepads.ContainsKey(deviceId))
++                _clyde.SendGamepadConnection(new GamepadConnectionEventArgs(deviceId, false));
++        }
++
++        private void CloseAllJoysticks()
++        {
++            if (_openJoysticks.Count == 0)
++                return;
++
++            foreach (var (_, joy) in _openJoysticks)
++            {
++                if (joy != 0)
++                    SDL.SDL_CloseJoystick(joy);
++            }
++            _openJoysticks.Clear();
++            _joystickHatStates.Clear();
++        }
++
++        private void ProcessEventJoystickDevice(EventJoystickDevice ev)
++        {
++            if (ev.Added)
++                OpenJoystick(ev.DeviceId);
++            else
++                CloseJoystick(ev.DeviceId);
++        }
++
++        private void ProcessEventJoystickButton(EventJoystickButton ev)
++        {
++            if (_openGamepads.ContainsKey(ev.DeviceId))
++                return;
++
++            if (!_openJoysticks.ContainsKey(ev.DeviceId))
++                OpenJoystick(ev.DeviceId);
++
++            var mapped = MapJoystickButton(ev.Button);
++            if (mapped != SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_INVALID)
++                _clyde.SendGamepadButton(new GamepadButtonEventArgs(ev.DeviceId, (byte)mapped, ev.Down));
++        }
++
++        private void ProcessEventJoystickAxis(EventJoystickAxis ev)
++        {
++            if (_openGamepads.ContainsKey(ev.DeviceId))
++                return;
++
++            if (!_openJoysticks.ContainsKey(ev.DeviceId))
++                OpenJoystick(ev.DeviceId);
++
++            var mapped = MapJoystickAxis(ev.Axis);
++            if (mapped == SDL.SDL_GamepadAxis.SDL_GAMEPAD_AXIS_INVALID)
++                return;
++
++            float normalized = ev.Value < 0
++                ? Math.Clamp(ev.Value / 32768f, -1f, 0f)
++                : Math.Clamp(ev.Value / 32767f, 0f, 1f);
++
++            // Android triggers in raw joystick mode may report -1..1 instead of 0..1; normalize triggers to 0..1.
++            if (mapped is SDL.SDL_GamepadAxis.SDL_GAMEPAD_AXIS_LEFT_TRIGGER or SDL.SDL_GamepadAxis.SDL_GAMEPAD_AXIS_RIGHT_TRIGGER && normalized < 0f)
++                normalized = (normalized + 1f) * 0.5f;
++
++            _clyde.SendGamepadAxis(new GamepadAxisEventArgs(ev.DeviceId, (byte)mapped, normalized));
++        }
++
++        private void ProcessEventJoystickHat(EventJoystickHat ev)
++        {
++            if (_openGamepads.ContainsKey(ev.DeviceId) || ev.Hat != 0)
++                return;
++
++            if (!_openJoysticks.ContainsKey(ev.DeviceId))
++                OpenJoystick(ev.DeviceId);
++
++            _joystickHatStates.TryGetValue(ev.DeviceId, out var prev);
++            _joystickHatStates[ev.DeviceId] = ev.Value;
++
++            EmitHatDiff(ev.DeviceId, prev, ev.Value, 0x01, SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_UP);
++            EmitHatDiff(ev.DeviceId, prev, ev.Value, 0x04, SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_DOWN);
++            EmitHatDiff(ev.DeviceId, prev, ev.Value, 0x08, SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_LEFT);
++            EmitHatDiff(ev.DeviceId, prev, ev.Value, 0x02, SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
++        }
++
++        private void EmitHatDiff(uint deviceId, byte prev, byte cur, byte mask, SDL.SDL_GamepadButton button)
++        {
++            var wasDown = (prev & mask) != 0;
++            var isDown = (cur & mask) != 0;
++            if (wasDown != isDown)
++                _clyde.SendGamepadButton(new GamepadButtonEventArgs(deviceId, (byte)button, isDown));
++        }
++
++        private static SDL.SDL_GamepadButton MapJoystickButton(byte button)
++        {
++            return button switch
++            {
++                0 => SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_SOUTH,
++                1 => SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_EAST,
++                2 => SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_WEST,
++                3 => SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_NORTH,
++                4 => SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,
++                5 => SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
++                6 => SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_BACK,
++                7 => SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_START,
++                8 => SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_LEFT_STICK,
++                9 => SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_RIGHT_STICK,
++                10 => SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_GUIDE,
++                11 => SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_UP,
++                12 => SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_DOWN,
++                13 => SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_LEFT,
++                14 => SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_RIGHT,
++                _ => SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_INVALID,
++            };
++        }
++
++        private static SDL.SDL_GamepadAxis MapJoystickAxis(byte axis)
++        {
++            return axis switch
++            {
++                0 => SDL.SDL_GamepadAxis.SDL_GAMEPAD_AXIS_LEFTX,
++                1 => SDL.SDL_GamepadAxis.SDL_GAMEPAD_AXIS_LEFTY,
++                2 => SDL.SDL_GamepadAxis.SDL_GAMEPAD_AXIS_RIGHTX,
++                3 => SDL.SDL_GamepadAxis.SDL_GAMEPAD_AXIS_RIGHTY,
++                4 => SDL.SDL_GamepadAxis.SDL_GAMEPAD_AXIS_LEFT_TRIGGER,
++                5 => SDL.SDL_GamepadAxis.SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,
++                _ => SDL.SDL_GamepadAxis.SDL_GAMEPAD_AXIS_INVALID,
++            };
++        }
++
  #if MACOS
          private void ProcessEventWindowDestroyed()
          {
 diff --git a/Robust.Client/Graphics/Clyde/Windowing/Sdl3.RawEvent.cs b/Robust.Client/Graphics/Clyde/Windowing/Sdl3.RawEvent.cs
-index 1b6cdba42..f50f9376b 100644
+index 1b6cdba42..aa9118324 100644
 --- a/Robust.Client/Graphics/Clyde/Windowing/Sdl3.RawEvent.cs
 +++ b/Robust.Client/Graphics/Clyde/Windowing/Sdl3.RawEvent.cs
 @@ -1,4 +1,4 @@
@@ -2335,7 +2530,7 @@ index 1b6cdba42..f50f9376b 100644
  using System.Runtime.CompilerServices;
  using System.Runtime.InteropServices;
  using System.Threading.Tasks;
-@@ -73,6 +73,25 @@ internal partial class Clyde
+@@ -73,6 +73,41 @@ internal partial class Clyde
                  case ET.SDL_EVENT_QUIT:
                      ProcessSdl3EventQuit();
                      break;
@@ -2358,10 +2553,26 @@ index 1b6cdba42..f50f9376b 100644
 +                case ET.SDL_EVENT_GAMEPAD_AXIS_MOTION:
 +                    ProcessSdl3EventGamepadAxis(in ev.gaxis);
 +                    break;
++                case ET.SDL_EVENT_JOYSTICK_ADDED:
++                    ProcessSdl3EventJoystickDevice(in ev.jdevice, true);
++                    break;
++                case ET.SDL_EVENT_JOYSTICK_REMOVED:
++                    ProcessSdl3EventJoystickDevice(in ev.jdevice, false);
++                    break;
++                case ET.SDL_EVENT_JOYSTICK_BUTTON_DOWN:
++                case ET.SDL_EVENT_JOYSTICK_BUTTON_UP:
++                    ProcessSdl3EventJoystickButton(in ev.jbutton);
++                    break;
++                case ET.SDL_EVENT_JOYSTICK_AXIS_MOTION:
++                    ProcessSdl3EventJoystickAxis(in ev.jaxis);
++                    break;
++                case ET.SDL_EVENT_JOYSTICK_HAT_MOTION:
++                    ProcessSdl3EventJoystickHat(in ev.jhat);
++                    break;
              }
          }
  
-@@ -81,6 +100,49 @@ internal partial class Clyde
+@@ -81,6 +116,88 @@ internal partial class Clyde
              SendEvent(new EventQuit());
          }
  
@@ -2408,10 +2619,49 @@ index 1b6cdba42..f50f9376b 100644
 +            });
 +        }
 +
++        private void ProcessSdl3EventJoystickDevice(in SDL.SDL_JoyDeviceEvent ev, bool added)
++        {
++            SendEvent(new EventJoystickDevice
++            {
++                DeviceId = (uint)ev.which,
++                Added = added,
++            });
++        }
++
++        private void ProcessSdl3EventJoystickButton(in SDL.SDL_JoyButtonEvent ev)
++        {
++            SendEvent(new EventJoystickButton
++            {
++                DeviceId = (uint)ev.which,
++                Button = ev.button,
++                Down = ev.down,
++            });
++        }
++
++        private void ProcessSdl3EventJoystickAxis(in SDL.SDL_JoyAxisEvent ev)
++        {
++            SendEvent(new EventJoystickAxis
++            {
++                DeviceId = (uint)ev.which,
++                Axis = ev.axis,
++                Value = ev.value,
++            });
++        }
++
++        private void ProcessSdl3EventJoystickHat(in SDL.SDL_JoyHatEvent ev)
++        {
++            SendEvent(new EventJoystickHat
++            {
++                DeviceId = (uint)ev.which,
++                Hat = ev.hat,
++                Value = ev.value,
++            });
++        }
++
          private void ProcessSdl3EventMouseWheel(in SDL.SDL_MouseWheelEvent ev)
          {
              SendEvent(new EventWheel { WindowId = ev.windowID, XOffset = ev.x, YOffset = ev.y });
-@@ -94,7 +156,8 @@ internal partial class Clyde
+@@ -94,7 +211,8 @@ internal partial class Clyde
                  WindowId = ev.windowID,
                  Type = ev.type,
                  Button = ev.button,
@@ -2421,7 +2671,7 @@ index 1b6cdba42..f50f9376b 100644
              });
          }
  
-@@ -106,7 +169,8 @@ internal partial class Clyde
+@@ -106,7 +224,8 @@ internal partial class Clyde
                  X = ev.x,
                  Y = ev.y,
                  XRel = ev.xrel,
@@ -2431,7 +2681,7 @@ index 1b6cdba42..f50f9376b 100644
              });
          }
  
-@@ -208,6 +272,7 @@ internal partial class Clyde
+@@ -208,6 +327,7 @@ internal partial class Clyde
              public float Y;
              public float XRel;
              public float YRel;
@@ -2439,7 +2689,7 @@ index 1b6cdba42..f50f9376b 100644
          }
  
          private sealed class EventMouseButton : EventBase
-@@ -216,6 +281,7 @@ internal partial class Clyde
+@@ -216,6 +336,7 @@ internal partial class Clyde
              public ET Type;
              public byte Button;
              public SDL.SDL_Keymod Mods;
@@ -2447,7 +2697,7 @@ index 1b6cdba42..f50f9376b 100644
          }
  
          private sealed class EventText : EventBase
-@@ -279,6 +345,37 @@ internal partial class Clyde
+@@ -279,6 +400,64 @@ internal partial class Clyde
  
          private sealed class EventKeyMapChanged : EventBase;
  
@@ -2480,6 +2730,33 @@ index 1b6cdba42..f50f9376b 100644
 +            public uint DeviceId;
 +            public byte Axis;
 +            public short Value;
++        }
++
++        private sealed class EventJoystickDevice : EventBase
++        {
++            public uint DeviceId;
++            public bool Added;
++        }
++
++        private sealed class EventJoystickButton : EventBase
++        {
++            public uint DeviceId;
++            public byte Button;
++            public bool Down;
++        }
++
++        private sealed class EventJoystickAxis : EventBase
++        {
++            public uint DeviceId;
++            public byte Axis;
++            public short Value;
++        }
++
++        private sealed class EventJoystickHat : EventBase
++        {
++            public uint DeviceId;
++            public byte Hat;
++            public byte Value;
 +        }
 +
          private sealed class EventQuit : EventBase;
@@ -2665,7 +2942,7 @@ index 79cdf03b5..efe3b870d 100644
          }
  
 diff --git a/Robust.Client/Graphics/Clyde/Windowing/Sdl3.cs b/Robust.Client/Graphics/Clyde/Windowing/Sdl3.cs
-index a02709bfa..aeafddc85 100644
+index a02709bfa..9f9f038ef 100644
 --- a/Robust.Client/Graphics/Clyde/Windowing/Sdl3.cs
 +++ b/Robust.Client/Graphics/Clyde/Windowing/Sdl3.cs
 @@ -1,4 +1,5 @@
@@ -2675,7 +2952,15 @@ index a02709bfa..aeafddc85 100644
  using System.Runtime.CompilerServices;
  using System.Runtime.InteropServices;
  using System.Threading;
-@@ -65,7 +66,13 @@ internal partial class Clyde
+@@ -55,6 +56,7 @@ internal partial class Clyde
+ 
+             SDL.SDL_SetHint(SDL.SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
+             SDL.SDL_SetHint(SDL.SDL_HINT_IME_IMPLEMENTED_UI, "composition");
++            SDL.SDL_SetHint(SDL.SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+ 
+             // SDL3's GameInput support is currently broken and leaving it on
+             // causes a "that operation is not supported" error to be logged on startup.
+@@ -65,7 +67,13 @@ internal partial class Clyde
              SDL.SDL_SetHint(SDL.SDL_HINT_MAC_OPENGL_ASYNC_DISPATCH, "1");
  #endif
  
@@ -2690,7 +2975,7 @@ index a02709bfa..aeafddc85 100644
              if (!res)
              {
                  _sawmill.Fatal("Failed to initialize SDL3: {error}", SDL.SDL_GetError());
-@@ -94,6 +101,8 @@ internal partial class Clyde
+@@ -94,6 +102,8 @@ internal partial class Clyde
  
              SDL.SDL_AddEventWatch(&EventWatch, (void*) GCHandle.ToIntPtr(_selfGCHandle));
  
@@ -2699,11 +2984,12 @@ index a02709bfa..aeafddc85 100644
              return true;
          }
  
-@@ -118,6 +127,8 @@ internal partial class Clyde
+@@ -118,6 +128,9 @@ internal partial class Clyde
  
          public unsafe void Shutdown()
          {
 +            CloseAllGamepads();
++            CloseAllJoysticks();
 +
              if (_selfGCHandle != default)
              {

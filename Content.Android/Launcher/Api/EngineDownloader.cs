@@ -31,9 +31,7 @@ public sealed class EngineDownloader
     private sealed record RemoteEngineEntry(string FileName, string? Sha256, long Size, string? Url);
 
     private readonly HttpClient _http;
-    private Dictionary<string, RemoteEngineEntry>? _manifestCache;
-    private string? _manifestCacheUrl;
-    private DateTimeOffset _manifestCacheTime;
+    private readonly Dictionary<string, (DateTimeOffset Time, Dictionary<string, RemoteEngineEntry> Map)> _manifestCache = new(StringComparer.Ordinal);
 
     public EngineDownloader()
     {
@@ -71,76 +69,94 @@ public sealed class EngineDownloader
         if (candidates.Count == 0)
             return new EngineResolveResult(EngineResolveStatus.NotFound, engineVersion);
 
-        var baseUrl = (string.IsNullOrWhiteSpace(releaseBaseUrl)
-            ? LauncherData.DefaultEngineReleaseBaseUrl
-            : releaseBaseUrl).TrimEnd('/');
+        var baseUrls = BuildReleaseBaseUrls(releaseBaseUrl);
+        string? lastNetworkError = null;
+        var anyManifestChecked = false;
 
-        try
+        foreach (var baseUrl in baseUrls)
         {
-            progress?.Invoke(0, 0, $"Checking engine {engineVersion}...");
-            var manifest = await TryFetchManifestAsync(baseUrl, cancel).ConfigureAwait(false);
-            if (manifest != null)
+            try
             {
+                progress?.Invoke(0, 0, $"Checking engine {engineVersion}...");
+                var manifest = await TryFetchManifestAsync(baseUrl, cancel).ConfigureAwait(false);
+                if (manifest != null)
+                {
+                    anyManifestChecked = true;
+                    foreach (var candidate in candidates)
+                    {
+                        if (!manifest.TryGetValue(candidate, out var entry))
+                            continue;
+
+                        if (await IsCachedZipMatchingShaAsync(filesDir, candidate, entry.Sha256, cancel).ConfigureAwait(false))
+                            return new EngineResolveResult(EngineResolveStatus.Available, engineVersion, candidate);
+
+                        var downloadUrl = string.IsNullOrWhiteSpace(entry.Url)
+                            ? $"{baseUrl}/{entry.FileName}"
+                            : entry.Url;
+                        await DownloadPackageAsync(filesDir, candidate, downloadUrl, entry.Sha256, progress, cancel).ConfigureAwait(false);
+                        return new EngineResolveResult(EngineResolveStatus.Available, engineVersion, candidate);
+                    }
+
+                    continue;
+                }
+
                 foreach (var candidate in candidates)
                 {
-                    if (!manifest.TryGetValue(candidate, out var entry))
-                        continue;
-
-                    if (await IsCachedZipMatchingShaAsync(filesDir, candidate, entry.Sha256, cancel).ConfigureAwait(false))
+                    var fileName = $"Robust.Android.{candidate}.zip";
+                    var url = $"{baseUrl}/{Uri.EscapeDataString(fileName)}";
+                    if (await RemoteAssetExistsAsync(url, cancel).ConfigureAwait(false))
+                    {
+                        await DownloadPackageAsync(filesDir, candidate, url, null, progress, cancel).ConfigureAwait(false);
                         return new EngineResolveResult(EngineResolveStatus.Available, engineVersion, candidate);
-
-                    var downloadUrl = string.IsNullOrWhiteSpace(entry.Url)
-                        ? $"{baseUrl}/{entry.FileName}"
-                        : entry.Url;
-                    await DownloadPackageAsync(filesDir, candidate, downloadUrl, entry.Sha256, progress, cancel).ConfigureAwait(false);
-                    return new EngineResolveResult(EngineResolveStatus.Available, engineVersion, candidate);
-                }
-
-                if (MainActivity.IsEngineAvailableLocally(filesDir, engineVersion, forkId, out var localFallbackId))
-                    return new EngineResolveResult(EngineResolveStatus.Available, engineVersion, localFallbackId);
-
-                return new EngineResolveResult(EngineResolveStatus.NotFound, engineVersion);
-            }
-
-            if (MainActivity.IsEngineAvailableLocally(filesDir, engineVersion, forkId, out var localId))
-                return new EngineResolveResult(EngineResolveStatus.Available, engineVersion, localId);
-
-            foreach (var candidate in candidates)
-            {
-                var fileName = $"Robust.Android.{candidate}.zip";
-                var url = $"{baseUrl}/{Uri.EscapeDataString(fileName)}";
-                if (await RemoteAssetExistsAsync(url, cancel).ConfigureAwait(false))
-                {
-                    await DownloadPackageAsync(filesDir, candidate, url, null, progress, cancel).ConfigureAwait(false);
-                    return new EngineResolveResult(EngineResolveStatus.Available, engineVersion, candidate);
+                    }
                 }
             }
-
-            return new EngineResolveResult(EngineResolveStatus.NotFound, engineVersion);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
-        {
-            if (MainActivity.IsEngineAvailableLocally(filesDir, engineVersion, forkId, out var localId))
-                return new EngineResolveResult(EngineResolveStatus.Available, engineVersion, localId);
-
-            global::Android.Util.Log.Warn("SS14Launcher", $"Engine asset not found (404) for '{engineVersion}'.");
-            return new EngineResolveResult(EngineResolveStatus.NotFound, engineVersion);
-        }
-        catch (Exception ex)
-        {
-            if (MainActivity.IsEngineAvailableLocally(filesDir, engineVersion, forkId, out var localId))
+            catch (OperationCanceledException)
             {
-                global::Android.Util.Log.Warn("SS14Launcher", $"Engine manifest check failed ({ex.Message}); using cached '{localId}'.");
-                return new EngineResolveResult(EngineResolveStatus.Available, engineVersion, localId);
+                throw;
             }
-
-            global::Android.Util.Log.Warn("SS14Launcher", $"Engine resolve failed for '{engineVersion}': {ex.Message}");
-            return new EngineResolveResult(EngineResolveStatus.NetworkError, engineVersion, null, ex.Message);
+            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+            {
+                global::Android.Util.Log.Warn("SS14Launcher", $"Engine asset not found (404) at '{baseUrl}' for '{engineVersion}'.");
+            }
+            catch (Exception ex)
+            {
+                lastNetworkError = ex.Message;
+                global::Android.Util.Log.Warn("SS14Launcher", $"Engine resolve failed at '{baseUrl}' for '{engineVersion}': {ex.Message}");
+            }
         }
+
+        if (MainActivity.IsEngineAvailableLocally(filesDir, engineVersion, forkId, out var localId))
+            return new EngineResolveResult(EngineResolveStatus.Available, engineVersion, localId);
+
+        if (!anyManifestChecked && lastNetworkError != null)
+            return new EngineResolveResult(EngineResolveStatus.NetworkError, engineVersion, null, lastNetworkError);
+
+        return new EngineResolveResult(EngineResolveStatus.NotFound, engineVersion);
+    }
+
+    private static List<string> BuildReleaseBaseUrls(string? releaseBaseUrl)
+    {
+        var urls = new List<string>(3);
+        void AddUnique(string? url)
+        {
+            if (string.IsNullOrWhiteSpace(url))
+                return;
+            var trimmed = url.Trim().TrimEnd('/');
+            if (!urls.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
+                urls.Add(trimmed);
+        }
+
+        var trimmedRelease = releaseBaseUrl?.Trim().TrimEnd('/');
+        if (!string.IsNullOrWhiteSpace(trimmedRelease) &&
+            !string.Equals(trimmedRelease, LauncherData.UpstreamEngineReleaseBaseUrl, StringComparison.OrdinalIgnoreCase))
+        {
+            AddUnique(trimmedRelease);
+        }
+
+        AddUnique(LauncherData.DefaultEngineReleaseBaseUrl);
+        AddUnique(LauncherData.UpstreamEngineReleaseBaseUrl);
+        return urls;
     }
 
     private static async Task<bool> IsCachedZipMatchingShaAsync(
@@ -192,11 +208,10 @@ public sealed class EngineDownloader
     private async Task<Dictionary<string, RemoteEngineEntry>?> TryFetchManifestAsync(string baseUrl, CancellationToken cancel)
     {
         var manifestUrl = $"{baseUrl}/engines.json";
-        if (_manifestCache != null &&
-            string.Equals(_manifestCacheUrl, manifestUrl, StringComparison.Ordinal) &&
-            DateTimeOffset.UtcNow - _manifestCacheTime < TimeSpan.FromMinutes(10))
+        if (_manifestCache.TryGetValue(manifestUrl, out var cached) &&
+            DateTimeOffset.UtcNow - cached.Time < TimeSpan.FromMinutes(10))
         {
-            return _manifestCache;
+            return cached.Map;
         }
 
         using var req = new HttpRequestMessage(HttpMethod.Get, manifestUrl);
@@ -228,9 +243,7 @@ public sealed class EngineDownloader
             }
         }
 
-        _manifestCache = map;
-        _manifestCacheUrl = manifestUrl;
-        _manifestCacheTime = DateTimeOffset.UtcNow;
+        _manifestCache[manifestUrl] = (DateTimeOffset.UtcNow, map);
         return map;
     }
 

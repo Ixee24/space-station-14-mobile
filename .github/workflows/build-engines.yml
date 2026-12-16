@@ -1,0 +1,73 @@
+name: Build Android Engines
+
+on:
+  workflow_dispatch:
+    inputs:
+      engine_version:
+        description: 'Specific RobustToolbox version to build (e.g. 298.0.1). Leave empty to auto-discover missing >= 298.0.0 tags.'
+        required: false
+        default: ''
+  schedule:
+    - cron: '0 */6 * * *'
+
+jobs:
+  build-engines:
+    name: Build RobustToolbox Android Engines
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build Engine Packages
+        env:
+          INPUT_VERSION: ${{ inputs.engine_version }}
+          FORK_MANIFEST_URL: https://github.com/${{ github.repository }}/releases/download/android-engines/engines.json
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            python3 scripts/build-android-engine.py \
+              --version "$INPUT_VERSION" \
+              --out-dir out/android-engines \
+              --fork-manifest-url "$FORK_MANIFEST_URL"
+          else
+            python3 scripts/build-android-engine.py \
+              --auto \
+              --out-dir out/android-engines \
+              --fork-manifest-url "$FORK_MANIFEST_URL"
+          fi
+
+      - name: Publish to android-engines Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          shopt -s nullglob
+          ZIPS=(out/android-engines/Robust.Android.*.zip)
+          if [ ${#ZIPS[@]} -eq 0 ]; then
+            echo "No new engine ZIPs to publish."
+            exit 0
+          fi
+
+          if ! gh release view android-engines --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create android-engines \
+              --repo "${{ github.repository }}" \
+              --title "Android Engines" \
+              --notes "Automated Android-patched RobustToolbox engine builds."
+          fi
+
+          gh release upload android-engines \
+            --repo "${{ github.repository }}" \
+            --clobber \
+            "${ZIPS[@]}" \
+            out/android-engines/engines.json

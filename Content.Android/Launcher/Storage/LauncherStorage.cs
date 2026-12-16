@@ -32,8 +32,9 @@ public sealed class LauncherData
     [JsonPropertyName("lastServer")]
     public string? LastServer { get; set; }
 
-    public const string DefaultEngineReleaseBaseUrl = "https://github.com/SolomonNumb1/RobustToolbox/releases/download/android-engines";
-    public const string DefaultIssuesNewUrl = "https://github.com/SolomonNumb1/space-station-14-mobile/issues/new";
+    public const string DefaultEngineReleaseBaseUrl = "https://github.com/Ixee24/space-station-14-mobile/releases/download/android-engines";
+    public const string UpstreamEngineReleaseBaseUrl = "https://github.com/SolomonNumb1/RobustToolbox/releases/download/android-engines";
+    public const string DefaultIssuesNewUrl = "https://github.com/Ixee24/space-station-14-mobile/issues/new";
 
     [JsonPropertyName("hubUrls")]
     public List<string> HubUrls { get; set; } = [Utility.HubUrls.Default];

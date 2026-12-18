@@ -170,7 +170,14 @@ namespace Content.Android
 
         private static bool IsGamepadOrJoystick(InputEvent? e)
         {
-            return e != null && IsGamepadOrJoystickSource(e.Source);
+            if (e == null)
+                return false;
+
+            if (IsGamepadOrJoystickSource(e.Source))
+                return true;
+
+            var dev = e.Device;
+            return dev != null && IsGamepadOrJoystickSource(dev.Sources);
         }
 
         private static void BindGamepadBridge(Type gcType)

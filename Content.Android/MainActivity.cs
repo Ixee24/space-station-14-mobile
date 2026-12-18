@@ -129,11 +129,13 @@ namespace Content.Android
         public void OnInputDeviceAdded(int deviceId)
         {
             UpdateHardwareKeyboardState();
+            SyncAndroidGamepadDevice(deviceId, true);
         }
 
         public void OnInputDeviceRemoved(int deviceId)
         {
             UpdateHardwareKeyboardState();
+            SyncAndroidGamepadDevice(deviceId, false);
         }
 
         public void OnInputDeviceChanged(int deviceId)
@@ -154,14 +156,136 @@ namespace Content.Android
             return base.DispatchTouchEvent(ev);
         }
 
-        private static bool IsGamepadOrJoystick(InputEvent? e)
-        {
-            if (e == null)
-                return false;
+        private static volatile Action<uint, bool, string?>? _injectGamepadConn;
+        private static volatile Action<uint, byte, bool>? _injectGamepadBtn;
+        private static volatile Action<uint, byte, float>? _injectGamepadAxis;
+        private static readonly HashSet<int> _androidGamepadDevices = new();
+        private static readonly Dictionary<int, (int hx, int hy)> _androidHatStates = new();
 
-            var src = e.Source;
+        private static bool IsGamepadOrJoystickSource(InputSourceType src)
+        {
             return (src & InputSourceType.Gamepad) == InputSourceType.Gamepad ||
                    (src & InputSourceType.Joystick) == InputSourceType.Joystick;
+        }
+
+        private static bool IsGamepadOrJoystick(InputEvent? e)
+        {
+            return e != null && IsGamepadOrJoystickSource(e.Source);
+        }
+
+        private static void BindGamepadBridge(Type gcType)
+        {
+            _injectGamepadConn = gcType.GetMethod("InjectGamepadConnection", BindingFlags.Public | BindingFlags.Static)
+                ?.CreateDelegate<Action<uint, bool, string?>>();
+            _injectGamepadBtn = gcType.GetMethod("InjectGamepadButton", BindingFlags.Public | BindingFlags.Static)
+                ?.CreateDelegate<Action<uint, byte, bool>>();
+            _injectGamepadAxis = gcType.GetMethod("InjectGamepadAxis", BindingFlags.Public | BindingFlags.Static)
+                ?.CreateDelegate<Action<uint, byte, float>>();
+
+            if (_injectGamepadConn != null)
+            {
+                foreach (var id in InputDevice.GetDeviceIds() ?? Array.Empty<int>())
+                {
+                    SyncAndroidGamepadDevice(id, true);
+                }
+            }
+        }
+
+        private static void SyncAndroidGamepadDevice(int deviceId, bool added)
+        {
+            var conn = _injectGamepadConn;
+            if (conn == null || deviceId < 0)
+                return;
+
+            if (!added)
+            {
+                if (_androidGamepadDevices.Remove(deviceId))
+                {
+                    _androidHatStates.Remove(deviceId);
+                    conn((uint)deviceId, false, null);
+                }
+                return;
+            }
+
+            var dev = InputDevice.GetDevice(deviceId);
+            if (dev == null || !IsGamepadOrJoystickSource(dev.Sources))
+                return;
+
+            if (_androidGamepadDevices.Add(deviceId))
+            {
+                _androidHatStates[deviceId] = (0, 0);
+                global::Android.Util.Log.Info("SS14Input", $"[Gamepad] Android device connected: {deviceId} ({dev.Name})");
+                conn((uint)deviceId, true, dev.Name);
+            }
+        }
+
+        private static byte MapAndroidKeyToSdlGamepadButton(Keycode code) => code switch
+        {
+            Keycode.ButtonA => 0,       // South
+            Keycode.ButtonB => 1,       // East
+            Keycode.ButtonX => 2,       // West
+            Keycode.ButtonY => 3,       // North
+            Keycode.ButtonSelect => 4,  // Back
+            Keycode.ButtonMode => 5,    // Guide
+            Keycode.ButtonStart => 6,   // Start
+            Keycode.ButtonThumbl => 7,  // LeftStick
+            Keycode.ButtonThumbr => 8,  // RightStick
+            Keycode.ButtonL1 => 9,      // LeftShoulder
+            Keycode.ButtonR1 => 10,     // RightShoulder
+            Keycode.DpadUp => 11,       // DpadUp
+            Keycode.DpadDown => 12,     // DpadDown
+            Keycode.DpadLeft => 13,     // DpadLeft
+            Keycode.DpadRight => 14,    // DpadRight
+            _ => 255
+        };
+
+        public override bool DispatchGenericMotionEvent(MotionEvent? ev)
+        {
+            try
+            {
+                var axisFn = _injectGamepadAxis;
+                if (IsEngineReady && ev != null && axisFn != null &&
+                    IsGamepadOrJoystick(ev) && ev.Action == MotionEventActions.Move)
+                {
+                    var devId = ev.DeviceId;
+                    SyncAndroidGamepadDevice(devId, true);
+                    var uid = (uint)Math.Max(0, devId);
+
+                    axisFn(uid, 0, ev.GetAxisValue(Axis.X));
+                    axisFn(uid, 1, ev.GetAxisValue(Axis.Y));
+                    axisFn(uid, 2, ev.GetAxisValue(Axis.Z));
+                    axisFn(uid, 3, ev.GetAxisValue(Axis.Rz));
+
+                    var lt = Math.Max(ev.GetAxisValue(Axis.Ltrigger), ev.GetAxisValue(Axis.Brake));
+                    var rt = Math.Max(ev.GetAxisValue(Axis.Rtrigger), ev.GetAxisValue(Axis.Gas));
+                    axisFn(uid, 4, lt);
+                    axisFn(uid, 5, rt);
+
+                    var btnFn = _injectGamepadBtn;
+                    if (btnFn != null)
+                    {
+                        var hx = ev.GetAxisValue(Axis.HatX);
+                        var hy = ev.GetAxisValue(Axis.HatY);
+                        int ix = hx < -0.5f ? -1 : (hx > 0.5f ? 1 : 0);
+                        int iy = hy < -0.5f ? -1 : (hy > 0.5f ? 1 : 0);
+                        _androidHatStates.TryGetValue(devId, out var prev);
+                        if (prev != (ix, iy))
+                        {
+                            _androidHatStates[devId] = (ix, iy);
+                            if ((prev.hx < 0) != (ix < 0)) btnFn(uid, 13, ix < 0);
+                            if ((prev.hx > 0) != (ix > 0)) btnFn(uid, 14, ix > 0);
+                            if ((prev.hy < 0) != (iy < 0)) btnFn(uid, 11, iy < 0);
+                            if ((prev.hy > 0) != (iy > 0)) btnFn(uid, 12, iy > 0);
+                        }
+                    }
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                LogCrash("DispatchGenericMotionEvent", ex);
+            }
+            return base.DispatchGenericMotionEvent(ev);
         }
 
         public override bool DispatchKeyEvent(KeyEvent? e)
@@ -173,6 +297,35 @@ namespace Content.Android
             {
                 if (IsGamepadOrJoystick(e))
                 {
+                    var btnFn = _injectGamepadBtn;
+                    if (btnFn != null && e.Action is KeyEventActions.Down or KeyEventActions.Up)
+                    {
+                        if (e.Action == KeyEventActions.Down && e.RepeatCount > 0)
+                            return true;
+
+                        var down = e.Action == KeyEventActions.Down;
+                        var devId = e.DeviceId;
+                        SyncAndroidGamepadDevice(devId, true);
+                        var uid = (uint)Math.Max(0, devId);
+
+                        if (e.KeyCode == Keycode.ButtonL2)
+                        {
+                            _injectGamepadAxis?.Invoke(uid, 4, down ? 1f : 0f);
+                            return true;
+                        }
+                        if (e.KeyCode == Keycode.ButtonR2)
+                        {
+                            _injectGamepadAxis?.Invoke(uid, 5, down ? 1f : 0f);
+                            return true;
+                        }
+
+                        var mapped = MapAndroidKeyToSdlGamepadButton(e.KeyCode);
+                        if (mapped != 255)
+                        {
+                            btnFn(uid, mapped, down);
+                            return true;
+                        }
+                    }
                     return base.DispatchKeyEvent(e);
                 }
 
@@ -1637,6 +1790,7 @@ namespace Content.Android
 
                 var gcType = robustClient.GetType("Robust.Client.GameController");
                 if (gcType == null) throw new Exception("Robust.Client.GameController type is null");
+                BindGamepadBridge(gcType);
                 var startMethod = gcType.GetMethod("Start", BindingFlags.Public | BindingFlags.Static);
                 if (startMethod == null) throw new Exception("Start method on GameController is null");
 

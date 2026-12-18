@@ -707,10 +707,35 @@ index de20f0e75..b918ded66 100644
  
              CleanupGameThread();
 diff --git a/Robust.Client/GameController/GameController.cs b/Robust.Client/GameController/GameController.cs
-index 60fabdcac..67dde9a42 100644
+index 60fabdcac..85b2d9a77 100644
 --- a/Robust.Client/GameController/GameController.cs
 +++ b/Robust.Client/GameController/GameController.cs
-@@ -265,7 +265,14 @@ namespace Robust.Client
+@@ -103,6 +103,16 @@ namespace Robust.Client
+         [Dependency] private ClientTransferTestManager _transferTest = default!;
+ 
+         private IWebViewManagerHook? _webViewHook;
++        private static GameController? _activeInstance;
++
++        public static void InjectGamepadConnection(uint deviceId, bool connected, string? name = null)
++            => _activeInstance?._clyde.InjectGamepadConnection(deviceId, connected, name);
++
++        public static void InjectGamepadButton(uint deviceId, byte button, bool down)
++            => _activeInstance?._clyde.InjectGamepadButton(deviceId, button, down);
++
++        public static void InjectGamepadAxis(uint deviceId, byte axis, float value)
++            => _activeInstance?._clyde.InjectGamepadAxis(deviceId, axis, value);
+ 
+         private CommandLineArgs? _commandLineArgs;
+ 
+@@ -146,6 +156,7 @@ namespace Robust.Client
+         internal bool StartupContinue(DisplayMode displayMode)
+         {
+             DebugTools.AssertNotNull(_resourceManifest);
++            _activeInstance = this;
+ 
+             _loadscr.Initialize(41);
+ 
+@@ -265,7 +276,14 @@ namespace Robust.Client
  
              if (_configurationManager.GetCVar(CVars.SysGCCollectStart))
              {
@@ -726,7 +751,7 @@ index 60fabdcac..67dde9a42 100644
                  GC.Collect();
              }
  
-@@ -357,9 +364,81 @@ namespace Robust.Client
+@@ -357,9 +375,81 @@ namespace Robust.Client
                  return false;
              }
  
@@ -808,7 +833,7 @@ index 60fabdcac..67dde9a42 100644
          internal bool StartupSystemSplash(
              GameControllerOptions options,
              Func<ILogHandler>? logHandlerFactory,
-@@ -481,6 +560,7 @@ namespace Robust.Client
+@@ -481,6 +571,7 @@ namespace Robust.Client
              _clyde.KeyUp += KeyUp;
              _clyde.KeyDown += KeyDown;
              _clyde.MouseWheel += MouseWheel;
@@ -816,6 +841,16 @@ index 60fabdcac..67dde9a42 100644
              _clyde.CloseWindow += args =>
              {
                  if (args.Window == _clyde.MainWindow)
+@@ -807,6 +898,9 @@ namespace Robust.Client
+ 
+         internal void CleanupGameThread()
+         {
++            if (ReferenceEquals(_activeInstance, this))
++                _activeInstance = null;
++
+             _replayRecording.Shutdown();
+ 
+             _modLoader.Shutdown();
 diff --git a/Robust.Client/GameObjects/Components/Renderable/SpriteComponent.cs b/Robust.Client/GameObjects/Components/Renderable/SpriteComponent.cs
 index a183d7572..dafdf9ac9 100644
 --- a/Robust.Client/GameObjects/Components/Renderable/SpriteComponent.cs
@@ -1041,7 +1076,7 @@ index c3ca7a240..24a9bd8a5 100644
          if (otherLayer.Shader is not { } shader)
              return;
 diff --git a/Robust.Client/Graphics/Clyde/Clyde.Events.cs b/Robust.Client/Graphics/Clyde/Clyde.Events.cs
-index 029d12c5f..b391d7494 100644
+index 029d12c5f..89e8bfcb4 100644
 --- a/Robust.Client/Graphics/Clyde/Clyde.Events.cs
 +++ b/Robust.Client/Graphics/Clyde/Clyde.Events.cs
 @@ -1,4 +1,4 @@
@@ -1132,7 +1167,7 @@ index 029d12c5f..b391d7494 100644
          }
  
          private void SendMouseEnterLeave(MouseEnterLeaveEventArgs ev)
-@@ -163,12 +187,37 @@ namespace Robust.Client.Graphics.Clyde
+@@ -163,12 +187,52 @@ namespace Robust.Client.Graphics.Clyde
              _eventDispatchQueue.Enqueue(new DEventInputModeChanged());
          }
  
@@ -1156,6 +1191,21 @@ index 029d12c5f..b391d7494 100644
 +            _eventDispatchQueue.Enqueue(new DEventGamepadAxis(ev));
 +        }
 +
++        public void InjectGamepadConnection(uint deviceId, bool connected, string? name = null)
++        {
++            SendGamepadConnection(new GamepadConnectionEventArgs(deviceId, connected, name));
++        }
++
++        public void InjectGamepadButton(uint deviceId, byte button, bool down)
++        {
++            SendGamepadButton(new GamepadButtonEventArgs(deviceId, button, down));
++        }
++
++        public void InjectGamepadAxis(uint deviceId, byte axis, float value)
++        {
++            SendGamepadAxis(new GamepadAxisEventArgs(deviceId, axis, value));
++        }
++
          // D stands for Dispatch
          private abstract record DEventBase;
  
@@ -1172,7 +1222,7 @@ index 029d12c5f..b391d7494 100644
  
          private sealed record DEventScroll(MouseWheelEventArgs Args) : DEventBase;
  
-@@ -183,7 +232,7 @@ namespace Robust.Client.Graphics.Clyde
+@@ -183,7 +247,7 @@ namespace Robust.Client.Graphics.Clyde
          private sealed record DEventText(TextEnteredEventArgs Args) : DEventBase;
          private sealed record DEventTextEditing(TextEditingEventArgs Args) : DEventBase;
  
@@ -1871,7 +1921,7 @@ index 7c870c3c9..07458a9dc 100644
                  GL.Enable(EnableCap.FramebufferSrgb);
                  CheckGlError();
 diff --git a/Robust.Client/Graphics/Clyde/ClydeHeadless.cs b/Robust.Client/Graphics/Clyde/ClydeHeadless.cs
-index 5699046dc..11e797e34 100644
+index 5699046dc..011ecccbb 100644
 --- a/Robust.Client/Graphics/Clyde/ClydeHeadless.cs
 +++ b/Robust.Client/Graphics/Clyde/ClydeHeadless.cs
 @@ -54,6 +54,7 @@ namespace Robust.Client.Graphics.Clyde
@@ -1882,7 +1932,7 @@ index 5699046dc..11e797e34 100644
          public IClydeDebugInfo DebugInfo { get; } = new DummyDebugInfo();
          public IClydeDebugStats DebugStats { get; } = new DummyDebugStats();
  
-@@ -64,6 +65,10 @@ namespace Robust.Client.Graphics.Clyde
+@@ -64,6 +65,13 @@ namespace Robust.Client.Graphics.Clyde
          public event Action<KeyEventArgs>? KeyUp { add { } remove { } }
          public event Action<KeyEventArgs>? KeyDown { add { } remove { } }
          public event Action<MouseWheelEventArgs>? MouseWheel { add { } remove { } }
@@ -1890,6 +1940,9 @@ index 5699046dc..11e797e34 100644
 +        public event Action<GamepadConnectionEventArgs>? GamepadConnection { add { } remove { } }
 +        public event Action<GamepadButtonEventArgs>? GamepadButton { add { } remove { } }
 +        public event Action<GamepadAxisEventArgs>? GamepadAxis { add { } remove { } }
++        public void InjectGamepadConnection(uint deviceId, bool connected, string? name = null) { }
++        public void InjectGamepadButton(uint deviceId, byte button, bool down) { }
++        public void InjectGamepadAxis(uint deviceId, byte axis, float value) { }
          public event Action<WindowRequestClosedEventArgs>? CloseWindow { add { } remove { } }
          public event Action<WindowDestroyedEventArgs>? DestroyWindow { add { } remove { } }
  
@@ -3044,10 +3097,10 @@ index 707e9cb04..37f7eb4d8 100644
          {
              var advanceTotal = Vector2.Zero;
 diff --git a/Robust.Client/Graphics/IClydeInternal.cs b/Robust.Client/Graphics/IClydeInternal.cs
-index 388522f31..3d5a9a4e1 100644
+index 388522f31..015c9e56f 100644
 --- a/Robust.Client/Graphics/IClydeInternal.cs
 +++ b/Robust.Client/Graphics/IClydeInternal.cs
-@@ -32,6 +32,10 @@ namespace Robust.Client.Graphics
+@@ -32,6 +32,13 @@ namespace Robust.Client.Graphics
          event Action<KeyEventArgs> KeyUp;
          event Action<KeyEventArgs> KeyDown;
          event Action<MouseWheelEventArgs> MouseWheel;
@@ -3055,10 +3108,13 @@ index 388522f31..3d5a9a4e1 100644
 +        event Action<GamepadConnectionEventArgs> GamepadConnection;
 +        event Action<GamepadButtonEventArgs> GamepadButton;
 +        event Action<GamepadAxisEventArgs> GamepadAxis;
++        void InjectGamepadConnection(uint deviceId, bool connected, string? name = null);
++        void InjectGamepadButton(uint deviceId, byte button, bool down);
++        void InjectGamepadAxis(uint deviceId, byte axis, float value);
          event Action<WindowRequestClosedEventArgs> CloseWindow;
          event Action<WindowDestroyedEventArgs> DestroyWindow;
  
-@@ -49,6 +53,8 @@ namespace Robust.Client.Graphics
+@@ -49,6 +56,8 @@ namespace Robust.Client.Graphics
          /// </summary>
          ScreenCoordinates MouseScreenPosition { get; }
  

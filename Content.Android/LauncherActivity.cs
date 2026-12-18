@@ -3211,7 +3211,7 @@ public sealed partial class LauncherActivity : Activity
         catch {}
     }
 
-    public const string CurrentAppVersion = "v1.5.5";
+    public const string CurrentAppVersion = "v1.5.6";
 
     public string GetCurrentAppVersion()
     {

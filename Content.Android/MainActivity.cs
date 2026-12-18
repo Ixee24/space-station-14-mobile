@@ -175,12 +175,17 @@ namespace Content.Android
 
         private static void BindGamepadBridge(Type gcType)
         {
+            _androidGamepadDevices.Clear();
+            _androidHatStates.Clear();
+
             _injectGamepadConn = gcType.GetMethod("InjectGamepadConnection", BindingFlags.Public | BindingFlags.Static)
                 ?.CreateDelegate<Action<uint, bool, string?>>();
             _injectGamepadBtn = gcType.GetMethod("InjectGamepadButton", BindingFlags.Public | BindingFlags.Static)
                 ?.CreateDelegate<Action<uint, byte, bool>>();
             _injectGamepadAxis = gcType.GetMethod("InjectGamepadAxis", BindingFlags.Public | BindingFlags.Static)
                 ?.CreateDelegate<Action<uint, byte, float>>();
+
+            global::Android.Util.Log.Info("SS14Input", $"[Gamepad] Bridge bound: conn={_injectGamepadConn != null}, btn={_injectGamepadBtn != null}, axis={_injectGamepadAxis != null}");
 
             if (_injectGamepadConn != null)
             {

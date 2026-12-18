@@ -707,17 +707,30 @@ index de20f0e75..b918ded66 100644
  
              CleanupGameThread();
 diff --git a/Robust.Client/GameController/GameController.cs b/Robust.Client/GameController/GameController.cs
-index 60fabdcac..85b2d9a77 100644
+index 60fabdcac..84d16789a 100644
 --- a/Robust.Client/GameController/GameController.cs
 +++ b/Robust.Client/GameController/GameController.cs
-@@ -103,6 +103,16 @@ namespace Robust.Client
+@@ -103,6 +103,29 @@ namespace Robust.Client
          [Dependency] private ClientTransferTestManager _transferTest = default!;
  
          private IWebViewManagerHook? _webViewHook;
 +        private static GameController? _activeInstance;
++        private static readonly System.Collections.Generic.Dictionary<uint, string?> _pendingAndroidGamepads = new();
++        private static readonly object _androidGamepadLock = new();
 +
 +        public static void InjectGamepadConnection(uint deviceId, bool connected, string? name = null)
-+            => _activeInstance?._clyde.InjectGamepadConnection(deviceId, connected, name);
++        {
++            GameController? inst;
++            lock (_androidGamepadLock)
++            {
++                if (connected)
++                    _pendingAndroidGamepads[deviceId] = name;
++                else
++                    _pendingAndroidGamepads.Remove(deviceId);
++                inst = _activeInstance;
++            }
++            inst?._clyde.InjectGamepadConnection(deviceId, connected, name);
++        }
 +
 +        public static void InjectGamepadButton(uint deviceId, byte button, bool down)
 +            => _activeInstance?._clyde.InjectGamepadButton(deviceId, button, down);
@@ -727,15 +740,25 @@ index 60fabdcac..85b2d9a77 100644
  
          private CommandLineArgs? _commandLineArgs;
  
-@@ -146,6 +156,7 @@ namespace Robust.Client
+@@ -146,6 +169,17 @@ namespace Robust.Client
          internal bool StartupContinue(DisplayMode displayMode)
          {
              DebugTools.AssertNotNull(_resourceManifest);
-+            _activeInstance = this;
++            System.Collections.Generic.KeyValuePair<uint, string?>[] pendingGamepads;
++            lock (_androidGamepadLock)
++            {
++                _activeInstance = this;
++                pendingGamepads = new System.Collections.Generic.KeyValuePair<uint, string?>[_pendingAndroidGamepads.Count];
++                ((System.Collections.Generic.ICollection<System.Collections.Generic.KeyValuePair<uint, string?>>)_pendingAndroidGamepads).CopyTo(pendingGamepads, 0);
++            }
++            foreach (var (id, name) in pendingGamepads)
++            {
++                _clyde.InjectGamepadConnection(id, true, name);
++            }
  
              _loadscr.Initialize(41);
  
-@@ -265,7 +276,14 @@ namespace Robust.Client
+@@ -265,7 +299,14 @@ namespace Robust.Client
  
              if (_configurationManager.GetCVar(CVars.SysGCCollectStart))
              {
@@ -751,7 +774,7 @@ index 60fabdcac..85b2d9a77 100644
                  GC.Collect();
              }
  
-@@ -357,9 +375,81 @@ namespace Robust.Client
+@@ -357,9 +398,81 @@ namespace Robust.Client
                  return false;
              }
  
@@ -833,7 +856,7 @@ index 60fabdcac..85b2d9a77 100644
          internal bool StartupSystemSplash(
              GameControllerOptions options,
              Func<ILogHandler>? logHandlerFactory,
-@@ -481,6 +571,7 @@ namespace Robust.Client
+@@ -481,6 +594,7 @@ namespace Robust.Client
              _clyde.KeyUp += KeyUp;
              _clyde.KeyDown += KeyDown;
              _clyde.MouseWheel += MouseWheel;
@@ -841,7 +864,7 @@ index 60fabdcac..85b2d9a77 100644
              _clyde.CloseWindow += args =>
              {
                  if (args.Window == _clyde.MainWindow)
-@@ -807,6 +898,9 @@ namespace Robust.Client
+@@ -807,6 +921,9 @@ namespace Robust.Client
  
          internal void CleanupGameThread()
          {
@@ -3913,10 +3936,10 @@ index 29c54bc48..a21a747e4 100644
  
 diff --git a/Robust.Client/UserInterface/Mobile/GamepadController.cs b/Robust.Client/UserInterface/Mobile/GamepadController.cs
 new file mode 100644
-index 000000000..90224d573
+index 000000000..b948180ce
 --- /dev/null
 +++ b/Robust.Client/UserInterface/Mobile/GamepadController.cs
-@@ -0,0 +1,422 @@
+@@ -0,0 +1,429 @@
 +using System;
 +using System.Collections.Generic;
 +using System.Numerics;
@@ -4051,8 +4074,16 @@ index 000000000..90224d573
 +        }
 +    }
 +
++    private void EnsureDeviceConnected(uint deviceId)
++    {
++        if (_connectedDevices.Add(deviceId) && !_cursorInitialized)
++            InitializeCursorCenter();
++    }
++
 +    private void OnGamepadAxis(GamepadAxisEventArgs ev)
 +    {
++        EnsureDeviceConnected(ev.DeviceId);
++
 +        switch ((SDL.SDL_GamepadAxis)ev.Axis)
 +        {
 +            case SDL.SDL_GamepadAxis.SDL_GAMEPAD_AXIS_LEFTX:
@@ -4081,8 +4112,7 @@ index 000000000..90224d573
 +        if (!IsEnabled)
 +            return;
 +
-+        if (!_cursorInitialized)
-+            InitializeCursorCenter();
++        EnsureDeviceConnected(ev.DeviceId);
 +
 +        var btn = (SDL.SDL_GamepadButton)ev.Button;
 +

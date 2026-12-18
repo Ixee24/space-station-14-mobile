@@ -7669,7 +7669,7 @@ index 274aa2abc..f8a5fe966 100644
 +    }
  }
 diff --git a/Robust.Client/UserInterface/UserInterfaceManager.cs b/Robust.Client/UserInterface/UserInterfaceManager.cs
-index ce7af6a5c..a79637954 100644
+index ce7af6a5c..39411a7eb 100644
 --- a/Robust.Client/UserInterface/UserInterfaceManager.cs
 +++ b/Robust.Client/UserInterface/UserInterfaceManager.cs
 @@ -54,6 +54,8 @@ namespace Robust.Client.UserInterface
@@ -7718,15 +7718,6 @@ index ce7af6a5c..a79637954 100644
              using (_prof.Group("Update"))
              {
                  // Update hovered. Can't rely upon mouse movement due to New controls potentially coming up.
-@@ -475,6 +500,8 @@ namespace Robust.Client.UserInterface
-             if (!_configurationManager.GetCVar(CVars.InterfaceAudio))
-                 return;
- 
-+            GamepadController?.Dispose();
-+            GamepadController = null;
-             _clickSource?.Dispose();
-             _clickSource = source;
-         }
 diff --git a/Robust.Client/UserInterface/XAML/Proxy/XamlHotReloadManager.cs b/Robust.Client/UserInterface/XAML/Proxy/XamlHotReloadManager.cs
 index d6a83e8d7..ed7b1ae82 100644
 --- a/Robust.Client/UserInterface/XAML/Proxy/XamlHotReloadManager.cs

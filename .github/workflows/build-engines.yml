@@ -10,6 +10,10 @@ on:
   schedule:
     - cron: '0 */6 * * *'
 
+concurrency:
+  group: build-android-engines
+  cancel-in-progress: false
+
 jobs:
   build-engines:
     name: Build RobustToolbox Android Engines

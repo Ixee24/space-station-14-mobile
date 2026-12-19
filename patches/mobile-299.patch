@@ -3936,10 +3936,10 @@ index 29c54bc48..a21a747e4 100644
  
 diff --git a/Robust.Client/UserInterface/Mobile/GamepadController.cs b/Robust.Client/UserInterface/Mobile/GamepadController.cs
 new file mode 100644
-index 000000000..b948180ce
+index 000000000..467275992
 --- /dev/null
 +++ b/Robust.Client/UserInterface/Mobile/GamepadController.cs
-@@ -0,0 +1,429 @@
+@@ -0,0 +1,431 @@
 +using System;
 +using System.Collections.Generic;
 +using System.Numerics;
@@ -3963,18 +3963,18 @@ index 000000000..b948180ce
 +{
 +    private const float TriggerThreshold = 0.35f;
 +
-+    internal readonly record struct RadialSlice(string Label, Key Key, bool OpenKeyboard = false);
++    internal readonly record struct RadialSlice(string Label, Key[] Keys, bool OpenKeyboard = false);
 +
 +    internal static readonly RadialSlice[] RadialSlices =
 +    [
-+        new("Menu", Key.Escape),
-+        new("Inv", Key.I),
-+        new("Bag", Key.B),
-+        new("Belt", Key.Tab),
-+        new("Craft", Key.G),
-+        new("PDA", Key.U),
-+        new("Chat", Key.T, OpenKeyboard: true),
-+        new("Point", Key.P),
++        new("Combat", [Key.Num1]),
++        new("Inv", [Key.I]),
++        new("Bag", [Key.V]),
++        new("Belt", [Key.Shift, Key.E]),
++        new("Sling", [Key.Shift, Key.H]),
++        new("Throw", [Key.Control, Key.Q]),
++        new("Chat", [Key.T], OpenKeyboard: true),
++        new("Point", [Key.Shift, Key.MouseMiddle]),
 +    ];
 +
 +    private readonly IClydeInternal _clyde;
@@ -3983,7 +3983,7 @@ index 000000000..b948180ce
 +
 +    private readonly HashSet<uint> _connectedDevices = new();
 +    private readonly Dictionary<Key, bool> _heldKeys = new();
-+    private readonly Dictionary<SDL.SDL_GamepadButton, Key[]> _activeChordKeys = new();
++    private readonly Dictionary<SDL.SDL_GamepadButton, Key[]> _activeButtonKeys = new();
 +
 +    private float _leftX;
 +    private float _leftY;
@@ -4000,6 +4000,7 @@ index 000000000..b948180ce
 +    private bool _triggerRightDown;
 +    private bool _modifierHeld;
 +    private bool _radialHeld;
++    private bool _gamepadActive;
 +    private int _radialSelected = -1;
 +
 +    private Vector2 _cursorPos;
@@ -4007,11 +4008,17 @@ index 000000000..b948180ce
 +
 +    public bool HasConnectedGamepad => _connectedDevices.Count > 0;
 +    public bool IsEnabled => _cfg.GetCVar(CVars.MobileGamepadEnabled);
-+    public bool ShouldAutoHideTouch => HasConnectedGamepad && IsEnabled && _cfg.GetCVar(CVars.MobileGamepadAutoHideTouch);
++    public bool IsGamepadActive => HasConnectedGamepad && _gamepadActive;
++    public bool ShouldAutoHideTouch => IsGamepadActive && IsEnabled && _cfg.GetCVar(CVars.MobileGamepadAutoHideTouch);
 +    public bool IsModifierHeld => _modifierHeld;
 +    public bool IsRadialOpen => _radialHeld && HasConnectedGamepad && IsEnabled;
 +    public int RadialSelectedIndex => _radialSelected;
 +    public Vector2 CursorPosition => _cursorPos;
++
++    public void NotifyTouchActivity()
++    {
++        _gamepadActive = false;
++    }
 +
 +    public GamepadController(IClydeInternal clyde, IInputManager inputManager, IConfigurationManager cfg)
 +    {
@@ -4083,6 +4090,8 @@ index 000000000..b948180ce
 +    private void OnGamepadAxis(GamepadAxisEventArgs ev)
 +    {
 +        EnsureDeviceConnected(ev.DeviceId);
++        if (MathF.Abs(ev.Value) > 0.2f)
++            _gamepadActive = true;
 +
 +        switch ((SDL.SDL_GamepadAxis)ev.Axis)
 +        {
@@ -4113,6 +4122,8 @@ index 000000000..b948180ce
 +            return;
 +
 +        EnsureDeviceConnected(ev.DeviceId);
++        if (ev.Down)
++            _gamepadActive = true;
 +
 +        var btn = (SDL.SDL_GamepadButton)ev.Button;
 +
@@ -4120,7 +4131,7 @@ index 000000000..b948180ce
 +        {
 +            _modifierHeld = ev.Down;
 +            if (!ev.Down)
-+                ReleaseActiveChords();
++                ReleaseActiveButtonKeys();
 +            return;
 +        }
 +
@@ -4146,72 +4157,62 @@ index 000000000..b948180ce
 +        if (_radialHeld)
 +            return;
 +
-+        if (_modifierHeld)
++        if (ev.Down)
 +        {
-+            HandleChordButton(btn, ev.Down);
-+            return;
-+        }
-+
-+        var key = MapBaseButton(btn);
-+        if (key != Key.Unknown)
-+        {
-+            SetKeyState(key, ev.Down);
-+        }
-+    }
-+
-+    private void HandleChordButton(SDL.SDL_GamepadButton btn, bool down)
-+    {
-+        if (down)
-+        {
-+            if (btn == SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_UP)
++            if (_modifierHeld && btn == SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_RIGHT)
 +            {
-+                TapKey(Key.T);
++                TapKeys([Key.T]);
 +                _clyde.MainWindow?.TextInputStart();
 +                return;
 +            }
 +
-+            var chord = MapChordButton(btn);
-+            if (chord.Length == 0)
++            var keys = _modifierHeld ? MapChordButton(btn) : MapBaseButton(btn);
++            if (keys.Length == 0)
 +                return;
 +
-+            _activeChordKeys[btn] = chord;
-+            foreach (var k in chord)
++            _activeButtonKeys[btn] = keys;
++            foreach (var k in keys)
 +                SetKeyState(k, true);
 +        }
-+        else if (_activeChordKeys.Remove(btn, out var chord))
++        else if (_activeButtonKeys.Remove(btn, out var keys))
 +        {
-+            foreach (var k in chord)
-+                SetKeyState(k, false);
++            for (var i = keys.Length - 1; i >= 0; i--)
++                SetKeyState(keys[i], false);
 +        }
 +    }
 +
 +    private void TriggerRadialSlice(RadialSlice slice)
 +    {
-+        TapKey(slice.Key);
++        TapKeys(slice.Keys);
 +        if (slice.OpenKeyboard)
 +            _clyde.MainWindow?.TextInputStart();
 +    }
 +
-+    private void TapKey(Key key)
++    private void TapKeys(Key[] keys)
 +    {
-+        _inputManager.KeyDown(new KeyEventArgs(key, false, false, false, false, false, 0));
-+        _inputManager.KeyUp(new KeyEventArgs(key, false, false, false, false, false, 0));
++        foreach (var k in keys)
++            _inputManager.KeyDown(new KeyEventArgs(k, false, false, false, false, false, 0));
++        for (var i = keys.Length - 1; i >= 0; i--)
++            _inputManager.KeyUp(new KeyEventArgs(keys[i], false, false, false, false, false, 0));
 +    }
 +
-+    private static Key MapBaseButton(SDL.SDL_GamepadButton button)
++    private static Key[] MapBaseButton(SDL.SDL_GamepadButton button)
 +    {
 +        return button switch
 +        {
-+            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_SOUTH => Key.E,
-+            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_WEST => Key.Z,
-+            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_NORTH => Key.X,
-+            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_EAST => Key.Q,
-+            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_UP => Key.Shift,
-+            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_DOWN => Key.Control,
-+            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_LEFT => Key.Tab,
-+            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_RIGHT => Key.B,
-+            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_START => Key.Escape,
-+            _ => Key.Unknown,
++            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_SOUTH => [Key.E],                  // A: Interact / Use
++            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_EAST => [Key.Q],                   // B: Drop
++            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_WEST => [Key.Z],                   // X: Activate in hand
++            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_NORTH => [Key.X],                  // Y: Swap hands
++            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_LEFT => [Key.Num1],           // D-Pad Left: Combat Mode (Hotbar 1)
++            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_RIGHT => [Key.I],             // D-Pad Right: Inventory
++            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_UP => [Key.V],                // D-Pad Up: Backpack
++            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_DOWN => [Key.Shift, Key.V],   // D-Pad Down: Belt
++            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_BACK => [Key.Shift, Key.MouseMiddle], // Select: Point
++            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_START => [Key.Escape],             // Start: Menu
++            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_LEFT_STICK => [Key.Shift],         // L3: Walk (slow)
++            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_RIGHT_STICK => [Key.Shift, Key.MouseLeft], // R3: Examine
++            _ => [],
 +        };
 +    }
 +
@@ -4219,13 +4220,13 @@ index 000000000..b948180ce
 +    {
 +        return button switch
 +        {
-+            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_SOUTH => [Key.Alt],
-+            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_EAST => [Key.Control, Key.Q],
-+            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_WEST => [Key.Space],
-+            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_NORTH => [Key.Shift],
-+            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_DOWN => [Key.P],
-+            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_LEFT => [Key.G],
-+            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_RIGHT => [Key.I],
++            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_SOUTH => [Key.Alt],                // LB+A: Alt-interact
++            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_EAST => [Key.Control, Key.Q],      // LB+B: Throw
++            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_WEST => [Key.Control],             // LB+X: Pull / Ctrl
++            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_NORTH => [Key.Shift, Key.H],       // LB+Y: Sheathe/Sling Suit Storage
++            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_UP => [Key.Shift, Key.B],     // LB+Up: Store in Backpack
++            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_DOWN => [Key.Shift, Key.E],   // LB+Down: Sheathe/Holster Belt
++            SDL.SDL_GamepadButton.SDL_GAMEPAD_BUTTON_DPAD_LEFT => [Key.R],              // LB+Left: Pick up / R
 +            _ => [],
 +        };
 +    }
@@ -4326,17 +4327,17 @@ index 000000000..b948180ce
 +            _inputManager.KeyUp(args);
 +    }
 +
-+    private void ReleaseActiveChords()
++    private void ReleaseActiveButtonKeys()
 +    {
-+        if (_activeChordKeys.Count == 0)
++        if (_activeButtonKeys.Count == 0)
 +            return;
 +
-+        foreach (var (_, keys) in _activeChordKeys)
++        foreach (var (_, keys) in _activeButtonKeys)
 +        {
-+            foreach (var k in keys)
-+                SetKeyState(k, false);
++            for (var i = keys.Length - 1; i >= 0; i--)
++                SetKeyState(keys[i], false);
 +        }
-+        _activeChordKeys.Clear();
++        _activeButtonKeys.Clear();
 +    }
 +
 +    private void ReleaseMovementAndTriggers()
@@ -4353,8 +4354,9 @@ index 000000000..b948180ce
 +    {
 +        _modifierHeld = false;
 +        _radialHeld = false;
++        _gamepadActive = false;
 +        _radialSelected = -1;
-+        _activeChordKeys.Clear();
++        _activeButtonKeys.Clear();
 +        _moveW = _moveA = _moveS = _moveD = false;
 +        _triggerLeftDown = _triggerRightDown = false;
 +
@@ -4371,7 +4373,7 @@ index 000000000..b948180ce
 +}
 diff --git a/Robust.Client/UserInterface/Mobile/GamepadOverlay.cs b/Robust.Client/UserInterface/Mobile/GamepadOverlay.cs
 new file mode 100644
-index 000000000..f4ba10007
+index 000000000..bac514dad
 --- /dev/null
 +++ b/Robust.Client/UserInterface/Mobile/GamepadOverlay.cs
 @@ -0,0 +1,137 @@
@@ -4447,7 +4449,7 @@ index 000000000..f4ba10007
 +    {
 +        base.Draw(handle);
 +
-+        if (!_controller.HasConnectedGamepad || !_controller.IsEnabled)
++        if (!_controller.IsGamepadActive || !_controller.IsEnabled)
 +            return;
 +
 +        if (_controller.IsRadialOpen)
@@ -7520,7 +7522,7 @@ index 72575887c..f6cab0f82 100644
  
          Stylesheet = new Stylesheet(new StyleRule[]
 diff --git a/Robust.Client/UserInterface/UserInterfaceManager.Input.cs b/Robust.Client/UserInterface/UserInterfaceManager.Input.cs
-index 274aa2abc..f8a5fe966 100644
+index 274aa2abc..0adf1030a 100644
 --- a/Robust.Client/UserInterface/UserInterfaceManager.Input.cs
 +++ b/Robust.Client/UserInterface/UserInterfaceManager.Input.cs
 @@ -46,6 +46,29 @@ internal partial class UserInterfaceManager
@@ -7655,13 +7657,16 @@ index 274aa2abc..f8a5fe966 100644
          // Update which control is considered hovered.
          var newHovered = MouseGetControl(mouseMoveEventArgs.Position);
          SetHovered(newHovered);
-@@ -583,4 +687,12 @@ internal partial class UserInterfaceManager
+@@ -583,4 +687,15 @@ internal partial class UserInterfaceManager
  
          return pos - control.GlobalPosition;
      }
 +
 +    public void TouchFinger(TouchFingerEventArgs args)
 +    {
++        if (args.Action == TouchFingerAction.Down)
++            GamepadController?.NotifyTouchActivity();
++
 +        if (MobileOverlay != null && MobileOverlay.VisibleInTree)
 +        {
 +            MobileOverlay.HandleTouch(args);

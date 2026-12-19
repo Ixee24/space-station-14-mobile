@@ -1745,12 +1745,12 @@ public sealed partial class LauncherActivity : Activity
 
         tuningCol.AddView(LauncherUiHelper.CreateSectionTitle(this, GetString(Resource.String.launcher_display_performance), 8, 6));
 
-        var currentGuiScale = prefs?.GetFloat("gui_scale", 1.0f) ?? 1.0f;
+        var currentGuiScale = prefs?.GetFloat("gui_scale", GetDefaultGuiScale()) ?? GetDefaultGuiScale();
         tuningCol.AddView(LauncherUiHelper.CreateSliderRow(
             this,
             GetString(Resource.String.launcher_game_ui_scale),
             GetString(Resource.String.launcher_game_ui_scale_hint),
-            0.75f, 1.5f, 0.05f,
+            0.75f, 2.0f, 0.05f,
             currentGuiScale,
             v => $"{MathF.Round(v * 100)}%",
             val =>
@@ -3188,7 +3188,7 @@ public sealed partial class LauncherActivity : Activity
         intent.PutExtra("cvar_raw_mobile.touch_controls", touchEnabled ? "true" : "false");
         var floatingStick = prefs.GetBoolean("mobile_floating_stick", true);
         intent.PutExtra("cvar_raw_mobile.floating_stick", floatingStick ? "true" : "false");
-        var guiScale = prefs.GetFloat("gui_scale", 1.0f);
+        var guiScale = prefs.GetFloat("gui_scale", GetDefaultGuiScale());
         intent.PutExtra("cvar_raw_display.uiScale", guiScale.ToString("F2", CultureInfo.InvariantCulture));
         if (prefs.Contains("mobile_layout"))
         {
@@ -3201,6 +3201,24 @@ public sealed partial class LauncherActivity : Activity
         intent.PutExtra("graphics_profile", gfxProfile);
     }
 
+    private float GetDefaultGuiScale()
+    {
+        var metrics = Resources?.DisplayMetrics;
+        if (metrics == null || metrics.WidthPixels <= 0 || metrics.HeightPixels <= 0)
+            return 1.0f;
+
+        var longSide = Math.Max(metrics.WidthPixels, metrics.HeightPixels);
+        var shortSide = Math.Min(metrics.WidthPixels, metrics.HeightPixels);
+        var aspect = (float)longSide / shortSide;
+
+        // High-res tablets (e.g. 3:2 Xiaomi Pad 8 at ~3200x2136) render tiny UI at 1.0x.
+        if (shortSide >= 1800)
+            return aspect < 1.65f ? 1.50f : 1.40f;
+        if (shortSide >= 1350)
+            return aspect < 1.65f ? 1.30f : 1.20f;
+        return 1.0f;
+    }
+
     private void OpenUrl(string url)
     {
         try
@@ -3211,7 +3229,7 @@ public sealed partial class LauncherActivity : Activity
         catch {}
     }
 
-    public const string CurrentAppVersion = "v1.5.7";
+    public const string CurrentAppVersion = "v1.5.8";
 
     public string GetCurrentAppVersion()
     {
